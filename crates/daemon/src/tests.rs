@@ -17978,6 +17978,82 @@ fn test_created_event_applies_rule_column_width_fraction() {
 }
 
 #[test]
+fn test_new_window_width_precedence_is_global_then_monitor_rule_then_window_rule() {
+    let mut config = test_config();
+    config.layout.width_presets = vec![0.25, 0.333, 0.5, 0.667, 0.75, 1.0];
+    config.layout.default_width_preset = 3;
+    config.monitor_rules = vec![config::MonitorRule {
+        display: 1,
+        default_width_preset: Some(2),
+        ..Default::default()
+    }];
+    let per_display = |key: &str, preset: u32| {
+        Some(config::ColumnWidthSpec::PerMonitor(
+            [(
+                key.to_string(),
+                config::ColumnWidthValue::PresetIndex(preset),
+            )]
+            .into(),
+        ))
+    };
+    config.window_rules = vec![
+        crate::config::WindowRule {
+            match_class: Some("^ThisMonitorRule$".to_string()),
+            column_width: per_display("1", 5),
+            ..Default::default()
+        },
+        crate::config::WindowRule {
+            match_class: Some("^OtherMonitorRule$".to_string()),
+            column_width: per_display("2", 5),
+            ..Default::default()
+        },
+    ];
+    let mut state = AppState::new_with_config(config, test_monitors());
+    let monitor = state.focused_monitor;
+    let viewport_width = state.viewport_width_for(monitor);
+    for (hwnd, class) in [
+        (100, "ThisMonitorRule"),
+        (200, "OtherMonitorRule"),
+        (300, "NoRule"),
+    ] {
+        let mut info = make_test_window_info(hwnd);
+        info.class_name = class.to_string();
+        state.injected_window_info.insert(hwnd, info);
+        state.handle_window_event(WindowEvent::Created(hwnd, 0));
+    }
+
+    let ws = state.focused_workspace().unwrap();
+    let width_of = |hwnd: u64| {
+        let (_, col, _) = ws.find_window_location_rc(hwnd).unwrap();
+        ws.columns()[col].width()
+    };
+    let monitor_rule_width = state
+        .config
+        .layout
+        .default_column_width_px(viewport_width, 2);
+    assert_ne!(
+        monitor_rule_width,
+        state
+            .config
+            .layout
+            .default_column_width_px(viewport_width, 3),
+        "the monitor rule overrides [layout]"
+    );
+    assert_eq!(ws.default_column_width(), monitor_rule_width);
+    assert_eq!(
+        width_of(100),
+        ((0.75 * f64::from(viewport_width)).round() as i32).max(100),
+        "a window rule for this monitor overrides the monitor rule"
+    );
+    assert_eq!(
+        width_of(200),
+        monitor_rule_width,
+        "a window rule for another monitor leaves the monitor rule"
+    );
+    assert_eq!(width_of(300), monitor_rule_width);
+}
+
+#[test]
 fn test_created_event_focus_new_windows_false_preserves_focus() {
     let mut config = test_config();
     config.behavior.focus_new_windows = false;
